@@ -28,6 +28,9 @@ The spectrum peaked at 15734 Hz.  21477272.727272... / 3 / 15734 = 455.00(CPU cy
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #include "pce.h"
 #include "../video.h"
@@ -710,17 +713,30 @@ static NO_INLINE void DrawSprites(vdc_t *vdc, const int32 end, uint16 *spr_lineb
 
 static INLINE void MixBGSPR(const uint32 count_in, const uint8 *bg_linebuf_in, const uint16 *spr_linebuf_in, uint16_t *target_in)
 {   
-   unsigned int x;
-   for(x = 0; x < count_in; x++)
+   const uint16 *colors = vce.color_table_cache;
+   unsigned int x = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+   for(; count_in - x >= 8; x += 8)
    {
-      const uint32 bg_pixel = bg_linebuf_in[x];
-      const uint32 spr_pixel = spr_linebuf_in[x];
-      uint32 pixel = bg_pixel;
-
-      if ((spr_pixel & SPR_HPMASK) || !(bg_pixel & 0x0F))
-         pixel = spr_pixel;
-
-      target_in[x] = vce.color_table_cache[pixel & 0x1FF];
+      const uint16x8_t bg = vmovl_u8(vld1_u8(bg_linebuf_in + x));
+      const uint16x8_t spr = vld1q_u16(spr_linebuf_in + x);
+      const uint16x8_t opaque = vtstq_u16(bg, vdupq_n_u16(15));
+      const uint16x8_t high = vtstq_u16(spr, vdupq_n_u16(SPR_HPMASK));
+      const uint16x8_t index = vbslq_u16(vbicq_u16(opaque, high), bg,
+                                         vandq_u16(spr, vdupq_n_u16(0x1FF)));
+      uint16 indices[8];
+      unsigned int i;
+      vst1q_u16(indices, index);
+      for(i = 0; i < 8; i++)
+         target_in[x + i] = colors[indices[i]];
+   }
+#endif
+   for(; x < count_in; x++)
+   {
+      const uint32 bg = bg_linebuf_in[x];
+      const uint32 spr = spr_linebuf_in[x];
+      const unsigned int use_bg = ((bg & 15) != 0) & ((spr & SPR_HPMASK) == 0);
+      target_in[x] = colors[use_bg ? bg : (spr & 0x1FF)];
    }
 }
 
