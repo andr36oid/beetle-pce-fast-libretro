@@ -464,7 +464,33 @@ static const uint64 cblock_exlut[16] =  {
    CB_EXL(8ULL), CB_EXL(9ULL), CB_EXL(10ULL), CB_EXL(11ULL), CB_EXL(12ULL), CB_EXL(13ULL), CB_EXL(14ULL), CB_EXL(15ULL)
 };
 
+#if defined(__aarch64__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+/* Colour-buffer mixing (arm64): DrawBG and DrawSprites also write the final
+ * colour of every pixel they produce, looked up per tile or per sprite with
+ * TBL from the 16 colours of its palette, so MixBGSPR only selects between the
+ * BG and sprite colour instead of looking up every pixel in the 512-entry
+ * colour cache. bgc[x] is color_table_cache[bg_linebuf[x]] and sprc[x] is
+ * color_table_cache[spr_linebuf[x] & 0x1FF] for every pixel of the line. The
+ * cache does not change while a line is drawn and mixed. */
+#define PCE_COLOR_LINEBUF 1
+
+/* Colours of the 8 pixels of one BG tile row: tile holds (palette << 4) | pixel
+ * per byte and pal16 is palette * 16. */
+static INLINE void BGTileColors(const uint64 tile, const uint32 pal16, uint16 *dst)
+{
+   const uint8x16x2_t tab = vld2q_u8((const uint8 *)&vce.color_table_cache[pal16]);
+   const uint8x8_t pix = vand_u8(vcreate_u8(tile), vdup_n_u8(0x0F));
+   uint8x8x2_t out;
+
+   out.val[0] = vqtbl1_u8(tab.val[0], pix);
+   out.val[1] = vqtbl1_u8(tab.val[1], pix);
+   vst2_u8((uint8 *)dst, out);
+}
+
+static NO_INLINE void DrawBG(const vdc_t *vdc, const uint32 count, uint8 *target, uint16 *ctarget)
+#else
 static NO_INLINE void DrawBG(const vdc_t *vdc, const uint32 count, uint8 *target)
+#endif
 {
    int bat_width_shift = bat_width_shift_tab[(vdc->MWR >> 4) & 3];
    int bat_width_mask = (1U << bat_width_shift) - 1;
@@ -496,6 +522,11 @@ static NO_INLINE void DrawBG(const vdc_t *vdc, const uint32 count, uint8 *target
 
          target64[0] = (cg0 & cg_mask) | cblock_exlut[bat0 >> 12];
          target64[1] = (cg1 & cg_mask) | cblock_exlut[bat1 >> 12];
+#ifdef PCE_COLOR_LINEBUF
+         BGTileColors(target64[0], (bat0 >> 12) << 4, ctarget);
+         BGTileColors(target64[1], (bat1 >> 12) << 4, ctarget + 8);
+         ctarget += 16;
+#endif
 
          bat_boom = (bat_boom + 2) & bat_width_mask;
          target64 += 2;
@@ -506,6 +537,10 @@ static NO_INLINE void DrawBG(const vdc_t *vdc, const uint32 count, uint8 *target
          const uint64 color_or = cblock_exlut[bat >> 12];
 
          *target64 = (CG_Base[(bat & 0xFFF) * 8] & cg_mask) | color_or;
+#ifdef PCE_COLOR_LINEBUF
+         BGTileColors(*target64, (bat >> 12) << 4, ctarget);
+         ctarget += 8;
+#endif
 
          bat_boom = (bat_boom + 1) & bat_width_mask;
          target64++;
@@ -606,7 +641,11 @@ typedef struct
 #define SPR_HPMASK  0x8000	// High priority bit mask
 
 // DrawSprites will write up to 0x20 units before the start of the pointer it's passed.
+#ifdef PCE_COLOR_LINEBUF
+static NO_INLINE void DrawSprites(vdc_t *vdc, const int32 end, uint16 *spr_linebuf, uint16 *spr_color)
+#else
 static NO_INLINE void DrawSprites(vdc_t *vdc, const int32 end, uint16 *spr_linebuf)
+#endif
 {
    int i;
    int active_sprites = 0;
@@ -698,6 +737,16 @@ static NO_INLINE void DrawSprites(vdc_t *vdc, const int32 end, uint16 *spr_lineb
 sprites_found:
 
    MDFN_FastU32MemsetM8((uint32 *)spr_linebuf, 0, ((end + 3) >> 1) & ~1);
+#ifdef PCE_COLOR_LINEBUF
+   {
+      /* spr_linebuf 0 is colour index 0 */
+      const uint16x8_t c0 = vdupq_n_u16(vce.color_table_cache[0]);
+      int32 cx;
+
+      for(cx = 0; cx < ((((end + 3) >> 1) & ~1) << 1); cx += 8)
+         vst1q_u16(spr_color + cx, c0);
+   }
+#endif
 
    if(!active_sprites)
       return;
@@ -715,6 +764,9 @@ sprites_found:
          continue;
 
       dest_pix = &spr_linebuf[pos];
+#ifdef PCE_COLOR_LINEBUF
+      uint16 *dest_col = &spr_color[pos];
+#endif
 
       prio_or = 0x100 | SpriteList[i].palette_index;
 
@@ -746,6 +798,9 @@ sprites_found:
                   HuC6280_IRQBegin(MDFN_IQIRQ1);
                }
                dest_pix[x] = raw_pixel | prio_or;
+#ifdef PCE_COLOR_LINEBUF
+               dest_col[x] = vce.color_table_cache[(raw_pixel | prio_or) & 0x1FF];
+#endif
             }
          }
       } // End sprite0 handling
@@ -772,6 +827,17 @@ sprites_found:
          raw_hi = vmovl_u8(vget_high_u8(raw));
          vst1q_u16(dest_pix, vbslq_u16(vtstq_u16(raw_lo, raw_lo), vorrq_u16(raw_lo, prio), vld1q_u16(dest_pix)));
          vst1q_u16(dest_pix + 8, vbslq_u16(vtstq_u16(raw_hi, raw_hi), vorrq_u16(raw_hi, prio), vld1q_u16(dest_pix + 8)));
+#ifdef PCE_COLOR_LINEBUF
+         {
+            /* the same pixels in colours: palette (0x100 | palette_index), entry raw */
+            const uint8x16x2_t tab = vld2q_u8((const uint8 *)&vce.color_table_cache[0x100 | SpriteList[i].palette_index]);
+            const uint8x16_t clo = vqtbl1q_u8(tab.val[0], raw);
+            const uint8x16_t chi = vqtbl1q_u8(tab.val[1], raw);
+
+            vst1q_u16(dest_col, vbslq_u16(vtstq_u16(raw_lo, raw_lo), vreinterpretq_u16_u8(vzip1q_u8(clo, chi)), vld1q_u16(dest_col)));
+            vst1q_u16(dest_col + 8, vbslq_u16(vtstq_u16(raw_hi, raw_hi), vreinterpretq_u16_u8(vzip2q_u8(clo, chi)), vld1q_u16(dest_col + 8)));
+         }
+#endif
 #else
          for(x = 0; x < 16; x++, x_second += increment)
          {
@@ -784,6 +850,30 @@ sprites_found:
       } // End no sprite0 hit
    }
 }
+
+#ifdef PCE_COLOR_LINEBUF
+static INLINE void MixBGSPRColors(const uint32 count_in, const uint8 *bg_linebuf_in, const uint16 *spr_linebuf_in,
+      const uint16 *bgc_in, const uint16 *sprc_in, uint16_t *target_in)
+{
+   unsigned int x = 0;
+
+   for(; count_in - x >= 8; x += 8)
+   {
+      const uint16x8_t bg = vmovl_u8(vld1_u8(bg_linebuf_in + x));
+      const uint16x8_t spr = vld1q_u16(spr_linebuf_in + x);
+      const uint16x8_t use_bg = vbicq_u16(vtstq_u16(bg, vdupq_n_u16(15)), vtstq_u16(spr, vdupq_n_u16(SPR_HPMASK)));
+
+      vst1q_u16(target_in + x, vbslq_u16(use_bg, vld1q_u16(bgc_in + x), vld1q_u16(sprc_in + x)));
+   }
+   for(; x < count_in; x++)
+   {
+      const uint32 bg = bg_linebuf_in[x];
+      const uint32 spr = spr_linebuf_in[x];
+      const unsigned int use_bg = ((bg & 15) != 0) & ((spr & SPR_HPMASK) == 0);
+      target_in[x] = use_bg ? bgc_in[x] : sprc_in[x];
+   }
+}
+#endif
 
 static INLINE void MixBGSPR(const uint32 count_in, const uint8 *bg_linebuf_in, const uint16 *spr_linebuf_in, uint16_t *target_in)
 {   
@@ -984,6 +1074,11 @@ void VDC_RunFrame(EmulateSpecStruct *espec, bool IsHES)
           * HDW. Size it to 0x20 + 1024 (plus 16 slop for the 16-wide sprite
           * blit that can start at pos == end). */
          MDFN_ALIGN(8) uint16 spr_linebuf[0x20 + 1024 + 16 + 16];
+#ifdef PCE_COLOR_LINEBUF
+         /* colours of bg_linebuf / spr_linebuf, same indexing */
+         MDFN_ALIGN(16) uint16 bgc_linebuf[8 + 1024];
+         MDFN_ALIGN(16) uint16 sprc_linebuf[0x20 + 1024 + 16 + 16];
+#endif
 
          uint16 *target_ptr16 = surface->pixels + (frame_counter - 14) * surface->pitch;
 
@@ -1010,18 +1105,40 @@ void VDC_RunFrame(EmulateSpecStruct *espec, bool IsHES)
                if((vdc->CR & 0x80) && SHOULD_DRAW)
                {
                   if(userle & (ULE_BG0))
+#ifdef PCE_COLOR_LINEBUF
+                     DrawBG(vdc, end - start + (vdc->BG_XOffset & 7), bg_linebuf, bgc_linebuf);
+#else
                      DrawBG(vdc, end - start + (vdc->BG_XOffset & 7), bg_linebuf);
+#endif
                   else
+                  {
                      memset(bg_linebuf, 0, end - start + (vdc->BG_XOffset & 7));
+#ifdef PCE_COLOR_LINEBUF
+                     memset(bgc_linebuf, 0, sizeof(uint16) * (end - start + (vdc->BG_XOffset & 7)));
+#endif
+                  }
                }
 
                if((vdc->CR & 0x40) && (SHOULD_DRAW || (vdc->CR & 0x03)))	// Don't skip sprite drawing if we can generate sprite #0 or sprite overflow IRQs.
                {
                   if((userle & (ULE_SPR0)) || (vdc->CR & 0x03))
+#ifdef PCE_COLOR_LINEBUF
+                     DrawSprites(vdc, end - start, spr_linebuf + 0x20, sprc_linebuf + 0x20);
+#else
                      DrawSprites(vdc, end - start, spr_linebuf + 0x20);
+#endif
 
                   if(!(userle & (ULE_SPR0)))
+                  {
                      memset(spr_linebuf + 0x20, 0, sizeof(uint16) * (end - start));
+#ifdef PCE_COLOR_LINEBUF
+                     {
+                        uint32 cx;
+                        for(cx = 0; cx < end - start; cx++)
+                           sprc_linebuf[0x20 + cx] = vce.color_table_cache[0];
+                     }
+#endif
+                  }
                }
 
                if(SHOULD_DRAW){
@@ -1075,7 +1192,12 @@ void VDC_RunFrame(EmulateSpecStruct *espec, bool IsHES)
                         switch(vdc->CR & 0xC0)
                         {
                            case 0xC0:
+#ifdef PCE_COLOR_LINEBUF
+                              MixBGSPRColors(width, bg_linebuf + (vdc->BG_XOffset & 7) + source_offset, spr_linebuf + 0x20 + source_offset,
+                                    bgc_linebuf + (vdc->BG_XOffset & 7) + source_offset, sprc_linebuf + 0x20 + source_offset, target_ptr16 + target_offset);
+#else
                               MixBGSPR(width, bg_linebuf + (vdc->BG_XOffset & 7) + source_offset, spr_linebuf + 0x20 + source_offset, target_ptr16 + target_offset);
+#endif
                               break;
                            case 0x80:
                               MixBGOnly(width, bg_linebuf + (vdc->BG_XOffset & 7) + source_offset, target_ptr16 + target_offset);
