@@ -402,7 +402,7 @@ case 0xEF: LD_ZP(BBSi(6));
 case 0xFF: LD_ZP(BBSi(7));
 
 /* BRA */
-case 0x80: BRA; break;
+case 0x80: BRA_SELF; break;
 
 /* BSR */
 case 0x44:
@@ -413,44 +413,44 @@ case 0x44:
            break;
 
 /* BCC */
-case 0x90: JR(!(HU_P&C_FLAG)); break;
+case 0x90: JR_PAIR(!(HU_P&C_FLAG)); break;
 
 /* BCS */
-case 0xB0: JR(HU_P&C_FLAG); break;
+case 0xB0: JR_PAIR(HU_P&C_FLAG); break;
 
 /* BVC */
-case 0x50: JR(!(HU_P&V_FLAG)); break;
+case 0x50: JR_PAIR(!(HU_P&V_FLAG)); break;
 
 /* BVS */
-case 0x70: JR(HU_P&V_FLAG); break;
+case 0x70: JR_PAIR(HU_P&V_FLAG); break;
 
 #ifdef HUC6280_LAZY_FLAGS
 
  /* BEQ */
- case 0xF0: JR(!(HU_ZNFlags & 0xFF)); break;
+ case 0xF0: JR_PAIR(!(HU_ZNFlags & 0xFF)); break;
 
  /* BNE */
- case 0xD0: JR((HU_ZNFlags & 0xFF)); break;
+ case 0xD0: JR_PAIR((HU_ZNFlags & 0xFF)); break;
 
  /* BMI */
- case 0x30: JR((HU_ZNFlags & 0x80000000)); break;
+ case 0x30: JR_PAIR((HU_ZNFlags & 0x80000000)); break;
 
  /* BPL */
- case 0x10: JR(!(HU_ZNFlags & 0x80000000)); break;
+ case 0x10: JR_PAIR(!(HU_ZNFlags & 0x80000000)); break;
 
 #else
 
  /* BEQ */
- case 0xF0: JR(HU_P&Z_FLAG); break;
+ case 0xF0: JR_PAIR(HU_P&Z_FLAG); break;
 
  /* BNE */
- case 0xD0: JR(!(HU_P&Z_FLAG)); break;
+ case 0xD0: JR_PAIR(!(HU_P&Z_FLAG)); break;
 
  /* BMI */
- case 0x30: JR(HU_P&N_FLAG); break;
+ case 0x30: JR_PAIR(HU_P&N_FLAG); break;
 
  /* BPL */
- case 0x10: JR(!(HU_P&N_FLAG)); break;
+ case 0x10: JR_PAIR(!(HU_P&N_FLAG)); break;
 
 #endif
 
