@@ -133,9 +133,16 @@ static void HuC6280_FlushMPRCache(void)
       HuC6280_SetMPR(x, HuCPU.MPR[x & 0x7]);
 }
 
+/* Plain RAM/ROM banks (DirectRead/DirectWrite set) are accessed without the
+ * handler call; their handlers do exactly the same access and nothing else. */
 static INLINE uint8 RdMem(unsigned int A)
 {
    uint8 wmpr = HuCPU.MPR[A >> 13];
+   const uint8 *direct = HuCPU.DirectRead[wmpr];
+
+   if(direct)
+      return direct[A & 0x1FFF];
+
  return(HuCPU.PCERead[wmpr]((wmpr << 13) | (A & 0x1FFF)));
 }
 
@@ -152,6 +159,14 @@ static INLINE uint16 RdMem16(unsigned int A)
 static INLINE void WrMem(unsigned int A, uint8 V)
 {
    uint8 wmpr = HuCPU.MPR[A >> 13];
+   uint8 *direct = HuCPU.DirectWrite[wmpr];
+
+   if(direct)
+   {
+      direct[A & 0x1FFF] = V;
+      return;
+   }
+
  HuCPU.PCEWrite[wmpr]((wmpr << 13) | (A & 0x1FFF), V);
 }
 

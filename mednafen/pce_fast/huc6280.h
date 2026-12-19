@@ -54,7 +54,14 @@ struct HuC6280
 
 	readfunc PCERead[0x100];
 	writefunc PCEWrite[0x100];
+
+	/* For banks whose read (write) handler only reads (writes) plain memory,
+	 * the memory behind bank offset 0; NULL for every other bank. Filled by
+	 * the loader after the handlers are set (see LoadCommon). */
+	uint8 *DirectRead[0x100];
+	uint8 *DirectWrite[0x100];
 };
+#define HUC6280_DIRECT_MAP 1
 
 void HuC6280_Run(int32 cycles);
 void HuC6280_ResetTS(void);

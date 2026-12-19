@@ -1073,6 +1073,28 @@ static int LoadCommon(void)
 
    HuCPU.PCEWrite[0xFF] = IOWrite;
 
+   /* The CPU core may read or write these banks without calling the handler:
+    * each of these handlers does nothing but access the same byte. */
+   for(x = 0; x < 0x100; x++)
+   {
+      HuCPU.DirectRead[x] = NULL;
+      HuCPU.DirectWrite[x] = NULL;
+
+      if(HuCPU.PCERead[x] == HuCRead)
+         HuCPU.DirectRead[x] = &ROMSpace[x * 8192];
+      else if(HuCPU.PCERead[x] == BaseRAMRead && x >= 0xF8)
+         HuCPU.DirectRead[x] = &BaseRAM[(x - 0xF8) * 8192];
+      else if(HuCPU.PCERead[x] == BaseRAMRead_Mirrored)
+         HuCPU.DirectRead[x] = &BaseRAM[0];
+
+      if(HuCPU.PCEWrite[x] == HuCRAMWrite)
+         HuCPU.DirectWrite[x] = &ROMSpace[x * 8192];
+      else if(HuCPU.PCEWrite[x] == BaseRAMWrite && x >= 0xF8)
+         HuCPU.DirectWrite[x] = &BaseRAM[(x - 0xF8) * 8192];
+      else if(HuCPU.PCEWrite[x] == BaseRAMWrite_Mirrored)
+         HuCPU.DirectWrite[x] = &BaseRAM[0];
+   }
+
    psg = PCEFast_PSG_new(&sbuf[0], &sbuf[1]);
 
    PCEFast_PSG_SetVolume(psg, 1.0);
