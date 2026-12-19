@@ -800,6 +800,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "1"
    },
+   {
+      "pce_fast_skip_wait_loops",
+      "Skip wait loops (exact)",
+      NULL,
+      "Speeds up repeated waits while preserving emulated timing.",
+      NULL,
+      "hacks",
+      {
+         { "enabled",  NULL },
+         { "disabled", NULL },
+         { NULL, NULL },
+      },
+      "enabled",
+   },
    { NULL, NULL, NULL, NULL, NULL, NULL, {{0}}, NULL },
 };
 

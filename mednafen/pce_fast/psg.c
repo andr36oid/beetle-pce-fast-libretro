@@ -71,8 +71,12 @@ static void PCEFast_PSG_UpdateOutput_Norm(PCEFast_PSG *psg, const int32 timestam
        delta1 = samp[1] - ch->blip_prev_samp[1];
    }
 
-   Blip_Synth_offset(&psg->Synth, timestamp, delta0, psg->sbuf[0]);
-   Blip_Synth_offset(&psg->Synth, timestamp, delta1, psg->sbuf[1]);
+   /* A zero delta adds nothing to a Blip buffer (both touched samples keep
+    * their values), so only non-zero steps are written. */
+   if(delta0)
+      Blip_Synth_offset(&psg->Synth, timestamp, delta0, psg->sbuf[0]);
+   if(delta1)
+      Blip_Synth_offset(&psg->Synth, timestamp, delta1, psg->sbuf[1]);
 
    ch->blip_prev_samp[0] = samp[0];
    ch->blip_prev_samp[1] = samp[1];
@@ -97,8 +101,12 @@ static void PCEFast_PSG_UpdateOutput_Noise(PCEFast_PSG *psg, const int32 timesta
        delta1 = samp[1] - ch->blip_prev_samp[1];
    }
 
-   Blip_Synth_offset(&psg->Synth, timestamp, delta0, psg->sbuf[0]);
-   Blip_Synth_offset(&psg->Synth, timestamp, delta1, psg->sbuf[1]);
+   /* A zero delta adds nothing to a Blip buffer (both touched samples keep
+    * their values), so only non-zero steps are written. */
+   if(delta0)
+      Blip_Synth_offset(&psg->Synth, timestamp, delta0, psg->sbuf[0]);
+   if(delta1)
+      Blip_Synth_offset(&psg->Synth, timestamp, delta1, psg->sbuf[1]);
 
    ch->blip_prev_samp[0] = samp[0];
    ch->blip_prev_samp[1] = samp[1];
@@ -121,8 +129,12 @@ static void PCEFast_PSG_UpdateOutput_Off(PCEFast_PSG *psg, const int32 timestamp
        delta1 = samp[1] - ch->blip_prev_samp[1];
    }
 
-   Blip_Synth_offset(&psg->Synth, timestamp, delta0, psg->sbuf[0]);
-   Blip_Synth_offset(&psg->Synth, timestamp, delta1, psg->sbuf[1]);
+   /* A zero delta adds nothing to a Blip buffer (both touched samples keep
+    * their values), so only non-zero steps are written. */
+   if(delta0)
+      Blip_Synth_offset(&psg->Synth, timestamp, delta0, psg->sbuf[0]);
+   if(delta1)
+      Blip_Synth_offset(&psg->Synth, timestamp, delta1, psg->sbuf[1]);
 
    ch->blip_prev_samp[0] = samp[0];
    ch->blip_prev_samp[1] = samp[1];
@@ -147,8 +159,12 @@ static void PCEFast_PSG_UpdateOutput_Accum(PCEFast_PSG *psg, const int32 timesta
        delta1 = samp[1] - ch->blip_prev_samp[1];
    }
 
-   Blip_Synth_offset(&psg->Synth, timestamp, delta0, psg->sbuf[0]);
-   Blip_Synth_offset(&psg->Synth, timestamp, delta1, psg->sbuf[1]);
+   /* A zero delta adds nothing to a Blip buffer (both touched samples keep
+    * their values), so only non-zero steps are written. */
+   if(delta0)
+      Blip_Synth_offset(&psg->Synth, timestamp, delta0, psg->sbuf[0]);
+   if(delta1)
+      Blip_Synth_offset(&psg->Synth, timestamp, delta1, psg->sbuf[1]);
 
    ch->blip_prev_samp[0] = samp[0];
    ch->blip_prev_samp[1] = samp[1];

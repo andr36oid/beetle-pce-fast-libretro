@@ -133,9 +133,16 @@ static void HuC6280_FlushMPRCache(void)
       HuC6280_SetMPR(x, HuCPU.MPR[x & 0x7]);
 }
 
+/* Plain RAM/ROM banks (DirectRead/DirectWrite set) are accessed without the
+ * handler call; their handlers do exactly the same access and nothing else. */
 static INLINE uint8 RdMem(unsigned int A)
 {
    uint8 wmpr = HuCPU.MPR[A >> 13];
+   const uint8 *direct = HuCPU.DirectRead[wmpr];
+
+   if(direct)
+      return direct[A & 0x1FFF];
+
  return(HuCPU.PCERead[wmpr]((wmpr << 13) | (A & 0x1FFF)));
 }
 
@@ -152,6 +159,14 @@ static INLINE uint16 RdMem16(unsigned int A)
 static INLINE void WrMem(unsigned int A, uint8 V)
 {
    uint8 wmpr = HuCPU.MPR[A >> 13];
+   uint8 *direct = HuCPU.DirectWrite[wmpr];
+
+   if(direct)
+   {
+      direct[A & 0x1FFF] = V;
+      return;
+   }
+
  HuCPU.PCEWrite[wmpr]((wmpr << 13) | (A & 0x1FFF), V);
 }
 
@@ -224,8 +239,131 @@ static uint8 ZNTable[256];
    HU_PC+=disp;            \
 }
 
-#define BBRi(bitto) JR(!(x & (1 << bitto)))
-#define BBSi(bitto) JR(x & (1 << bitto))
+/* BRA (opcode 0x80 only; BSR also uses BRA after pushing PC). */
+#define BRA_SELF       \
+{                      \
+   int32 disp;           \
+   disp = 1 + (int8)RdAtPC();      \
+   HU_PC+=disp;            \
+   if(MDFN_UNLIKELY(disp == -1) && HuC6280_SkipWaitLoops)  \
+      WAIT_SELF(0);        \
+}
+
+bool HuC6280_SkipWaitLoops = true;
+
+/* Wait loops.
+ *
+ * Games spend much of each frame in a loop that only polls one byte until an
+ * interrupt changes it: "LDA zp / BEQ back", "CMP zp / BEQ back", "BBSi zp,
+ * self" or "BRA self". While such a loop runs, nothing outside the CPU can
+ * see it or change what it reads: the polled byte is in zero page (plain
+ * memory, no handler call), no instruction of the loop writes anything, and
+ * interrupts are only checked against IRQ lines, flags and the IRQ mask, which
+ * none of these instructions change. Every pass therefore leaves the same
+ * registers, flags and memory behind and only adds the same number of cycles.
+ *
+ * When a taken branch closes such a loop and one more pass would change no
+ * register or flag, the passes that the inner loop below would run before
+ * reaching next_event are added in one step: the timestamp ends exactly where
+ * the instruction-by-instruction run would stop after its last complete pass.
+ * The final partial pass, the next_event check and everything after it still
+ * run one instruction at a time. No pass is skipped while an interrupt could
+ * be taken at an instruction boundary, and loops that cross an 8 KiB page are
+ * left alone. */
+static INLINE bool HuC6280_IRQWouldFire(const uint8 P, const uint8 mask)
+{
+   const uint32 irqlow = HuCPU.IRQlow;
+
+   if(!irqlow || (P & I_FLAG))
+      return false;
+
+   return (irqlow & MDFN_IQTIMER & mask) || (irqlow & MDFN_IQIRQ1 & mask) ||
+          ((irqlow >> 8) & MDFN_IQIRQ1 & mask) || (irqlow & MDFN_IQIRQ2 & mask);
+}
+
+/* Add whole passes of a loop that costs pass cycles, while the next
+ * instruction boundary at which the loop would still go on (first_cyc cycles
+ * into a pass) stays below next_event. */
+#define WAIT_ADD(first_cyc, pass)                                           \
+{                                                                          \
+   const int32 wait_left = next_event - HuCPU.timestamp - (first_cyc);      \
+   if(wait_left > 0)                                                        \
+      HuCPU.timestamp += ((wait_left + (pass) - 1) / (pass)) * (pass);      \
+}
+
+/* Branch (taken, extra_cyc cycles on top of CycTable) back to itself, with PC
+ * now pointing at the branch again. */
+#define WAIT_SELF(extra_cyc)                                                \
+{                                                                          \
+   const unsigned int wait_pc = GetRealPC();                                \
+   if(((wait_pc ^ (wait_pc + 2)) >> 13) == 0 &&                             \
+      !HuC6280_IRQWouldFire(HU_P, HuCPU.IRQMask))                           \
+   {                                                                       \
+      const int32 wait_pass = CycTable[b1] + (extra_cyc);                   \
+      WAIT_ADD(0, wait_pass);                                               \
+   }                                                                       \
+}
+
+/* Two-byte branch (taken, 2 extra cycles) back to the two-byte instruction
+ * just before it, with PC now pointing at that instruction. */
+#define WAIT_PAIR()                                                         \
+{                                                                          \
+   const unsigned int wait_pc = GetRealPC();                                \
+   if(((wait_pc ^ (wait_pc + 3)) >> 13) == 0)                               \
+   {                                                                       \
+      const uint8 wait_op = ((const uint8 *)HU_PC)[0];                      \
+      const uint8 wait_m = HU_Page1[((const uint8 *)HU_PC)[1]];             \
+      bool wait_same = false;                                               \
+      if(wait_op == 0xA5) /* LDA zp */                                      \
+         wait_same = HU_A == wait_m &&                                      \
+                     HU_ZNFlags == (uint32)(int32)(int8)wait_m;             \
+      else if(wait_op == 0xC5) /* CMP zp */                                 \
+      {                                                                    \
+         const uint32 wait_t = HU_A - wait_m;                               \
+         wait_same = HU_ZNFlags == (uint32)(int32)(int8)(uint8)(wait_t & 0xFF) && \
+                     (HU_P & C_FLAG) == (((wait_t >> 8) & C_FLAG) ^ C_FLAG); \
+      }                                                                    \
+      if(wait_same && !HuC6280_IRQWouldFire(HU_P, HuCPU.IRQMask))           \
+      {                                                                    \
+         const int32 wait_first = CycTable[wait_op];                        \
+         const int32 wait_pass = wait_first + CycTable[b1] + 2;             \
+         WAIT_ADD(wait_first, wait_pass);                                   \
+      }                                                                    \
+   }                                                                       \
+}
+
+/* Conditional branch of a two-byte Bcc instruction. */
+#define JR_PAIR(cond)        \
+{               \
+   if(cond)       \
+   {      \
+      int32 disp;   \
+      disp = 1 + (int8)RdAtPC();      \
+      ADDCYC(2);    \
+      HU_PC+=disp;    \
+      if(MDFN_UNLIKELY(disp == -3) && HuC6280_SkipWaitLoops)  \
+         WAIT_PAIR();  \
+   }      \
+   else IncPC();  \
+}
+
+/* Conditional branch of a three-byte BBRi/BBSi instruction. */
+#define JR_BB(cond)        \
+{               \
+   if(cond)       \
+   {      \
+      int32 disp;   \
+      disp = 1 + (int8)RdAtPC();      \
+      ADDCYC(2);    \
+      HU_PC+=disp;    \
+      if(MDFN_UNLIKELY(disp == -2) && HuC6280_SkipWaitLoops)  \
+         WAIT_SELF(2);  \
+   }      \
+   else IncPC();  \
+}
+
+#define BBRi(bitto) JR_BB(!(x & (1 << bitto)))
+#define BBSi(bitto) JR_BB(x & (1 << bitto))
 
 #define ST0 VDC_Write_ST(0, x)
 #define ST1 VDC_Write_ST(2, x)
@@ -571,8 +709,27 @@ void HuC6280_Power(void)
    HuC6280_Reset();
 }
 
+/* Inside HuC6280_Run, FixPC_PC() re-derives the PC pointer only when the PC
+ * has left the 8 KiB page it was last derived for, or after TAM changed the
+ * mapping. Within that page the re-derivation gives back the same pointer and
+ * base, so skipping it changes nothing. */
+#undef SetPC
+#define SetPC(value) { unsigned int tempmoo = value; HU_PC = HuCPU.FastPageR[tempmoo >> 13] + tempmoo; \
+	HU_PC_base = HU_PC - tempmoo; pc_page_lo = HU_PC_base + (tempmoo & ~0x1FFFu); }
+#undef FixPC_PC
+#define FixPC_PC() { if(MDFN_UNLIKELY((uintptr_t)(HU_PC - pc_page_lo) >= 8192)) SetPC(GetRealPC()); }
+#undef TAM
+#define TAM \
+   for(i = 0; i < 8; i ++) {               \
+   if(x & (1 << i))        \
+   {	\
+      SET_MPR(i, HU_A);	\
+   }	\
+} SET_MPR(8, HuCPU.MPR[0]); pc_page_lo = 0;
+
 void HuC6280_Run(int32 cycles)
 {
+   uintptr_t pc_page_lo = 0; /* 0: unknown, the next FixPC_PC() re-derives the page */
    int i;
    int32 next_event;
    const int32 next_user_event = HuCPU.previous_next_user_event + cycles * pce_overclocked;
@@ -692,6 +849,12 @@ GetOutBMT:
       SAVE_LOCALS();
    }
 }
+
+#undef SetPC
+#define SetPC(value) { unsigned int tempmoo = value; HU_PC = HuCPU.FastPageR[tempmoo >> 13] + tempmoo; 	\
+	HU_PC_base = HU_PC - tempmoo; }
+#undef FixPC_PC
+#define FixPC_PC() SetPC(GetRealPC());
 
 void HuC6280_ResetTS(void)
 {
