@@ -98,6 +98,10 @@ typedef struct
 
    int SAT_Cache_Valid;          // 64 through 128, depending on the number of 32-pixel-wide sprites.
    SAT_Cache_t SAT_Cache[128];     //64];
+   /* Copies of SAT_Cache[].y and .height side by side, written together with
+    * SAT_Cache, so DrawSprites can test eight sprite units per line at once. */
+   int16 SAT_Cache_y[128];
+   uint16 SAT_Cache_height[128];
 
    uint16 SAT[0x100];
 

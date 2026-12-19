@@ -545,6 +545,9 @@ static INLINE void RebuildSATCache(vdc_t *vdc)
       sat_ptr->flags = flags;
       sat_ptr->cgmode = cgmode;
 
+      vdc->SAT_Cache_y[vdc->SAT_Cache_Valid] = y;
+      vdc->SAT_Cache_height[vdc->SAT_Cache_Valid] = height;
+
       sat_ptr++;
       vdc->SAT_Cache_Valid++;
 
@@ -557,6 +560,9 @@ static INLINE void RebuildSATCache(vdc_t *vdc)
 
          sat_ptr->no = no;
          sat_ptr->x = x;
+
+         vdc->SAT_Cache_y[vdc->SAT_Cache_Valid] = sat_ptr->y;
+         vdc->SAT_Cache_height[vdc->SAT_Cache_Valid] = sat_ptr->height;
 
          sat_ptr++;
          vdc->SAT_Cache_Valid++;
@@ -594,53 +600,88 @@ static NO_INLINE void DrawSprites(vdc_t *vdc, const int32 end, uint16 *spr_lineb
 
    // First, grab the up to 16(or 128 for unlimited_sprites) sprite units(16xWHATEVER; each 32xWHATEVER sprite counts as 2 sprite units when
    // rendering a scanline) for this scanline.
-   for(i = 0; i < vdc->SAT_Cache_Valid; i++)
+#define SPRITE_UNIT(i)                                                       \
+   {                                                                        \
+      const SAT_Cache_t *SATR = &vdc->SAT_Cache[i];                          \
+                                                                            \
+      int16 y = SATR->y;                                                     \
+      uint16 x = SATR->x;                                                    \
+      uint16 no = SATR->no;                                                  \
+      const uint16 flags = SATR->flags;                                      \
+      const uint8 cgmode = SATR->cgmode;                                     \
+      const uint16 height = SATR->height;                                    \
+      const uint32 palette_index = (flags & 0xF) << 4;                       \
+                                                                            \
+      uint32 y_offset = vdc->RCRCount - y;                                   \
+      if(y_offset < height)                                                  \
+      {                                                                     \
+         if(active_sprites == 16)                                            \
+         {                                                                  \
+            if(vdc->CR & 0x2)                                                \
+            {                                                               \
+               vdc->status |= VDCS_OR;                                       \
+               HuC6280_IRQBegin(MDFN_IQIRQ1);                                \
+            }                                                               \
+            if(!unlimited_sprites)                                           \
+               goto sprites_found;                                           \
+         }                                                                  \
+                                                                            \
+         if(flags & SPRF_VFLIP)                                              \
+            y_offset = height - 1 - y_offset;                                \
+                                                                            \
+         no |= (y_offset & 0x30) >> 3;                                       \
+                                                                            \
+         SpriteList[active_sprites].flags = flags;                           \
+                                                                            \
+         SpriteList[active_sprites].x = x;                                   \
+         SpriteList[active_sprites].palette_index = palette_index;           \
+                                                                            \
+         SpriteList[active_sprites].no = no;                                 \
+         SpriteList[active_sprites].sub_y = (y_offset & 15);                 \
+                                                                            \
+                                                                            \
+         CheckFixSpriteTileCache(vdc, no, (vdc->MWR & 0xC) | cgmode);        \
+                                                                            \
+         SpriteList[active_sprites].flags |= i ? 0 : SPRF_SPRITE0;           \
+                                                                            \
+         active_sprites++;                                                   \
+      }                                                                     \
+   }
+
+#if defined(__aarch64__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+   /* Eight sprite units at a time: the unsigned 16-bit "RCRCount - y < height"
+    * equals the 32-bit test as long as RCRCount < 0xFF00 (y is -64..959,
+    * height at most 64). Matching units run the same code in the same order. */
+   if(vdc->RCRCount < 0xFF00)
    {
-      const SAT_Cache_t *SATR = &vdc->SAT_Cache[i];
+      const int16x8_t line = vdupq_n_s16((int16)vdc->RCRCount);
+      const int valid = vdc->SAT_Cache_Valid;
+      int base;
 
-      int16 y = SATR->y;
-      uint16 x = SATR->x;
-      uint16 no = SATR->no;
-      const uint16 flags = SATR->flags;
-      const uint8 cgmode = SATR->cgmode;
-      const uint16 height = SATR->height;
-      const uint32 palette_index = (flags & 0xF) << 4;
-
-      uint32 y_offset = vdc->RCRCount - y;
-      if(y_offset < height)
+      for(base = 0; base < valid; base += 8)
       {
-         if(active_sprites == 16)
+         const uint16x8_t offs = vreinterpretq_u16_s16(vsubq_s16(line, vld1q_s16(&vdc->SAT_Cache_y[base])));
+         const uint16x8_t hit = vcltq_u16(offs, vld1q_u16(&vdc->SAT_Cache_height[base]));
+         uint64 hits = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(hit)), 0);
+
+         while(hits)
          {
-            if(vdc->CR & 0x2)
-            {
-               vdc->status |= VDCS_OR;
-               HuC6280_IRQBegin(MDFN_IQIRQ1);
-            }
-            if(!unlimited_sprites)
+            const int lane = __builtin_ctzll(hits) >> 3;
+
+            i = base + lane;
+            if(i >= valid)
                break;
+            hits &= ~(0xFFULL << (lane * 8));
+            SPRITE_UNIT(i);
          }
-
-         if(flags & SPRF_VFLIP)
-            y_offset = height - 1 - y_offset;
-
-         no |= (y_offset & 0x30) >> 3;
-
-         SpriteList[active_sprites].flags = flags;
-
-         SpriteList[active_sprites].x = x;
-         SpriteList[active_sprites].palette_index = palette_index;
-
-         SpriteList[active_sprites].no = no;
-         SpriteList[active_sprites].sub_y = (y_offset & 15);
-
-
-         CheckFixSpriteTileCache(vdc, no, (vdc->MWR & 0xC) | cgmode);
-
-         SpriteList[active_sprites].flags |= i ? 0 : SPRF_SPRITE0;
-
-         active_sprites++;
       }
    }
+   else
+#endif
+   for(i = 0; i < vdc->SAT_Cache_Valid; i++)
+      SPRITE_UNIT(i);
+#undef SPRITE_UNIT
+sprites_found:
 
    MDFN_FastU32MemsetM8((uint32 *)spr_linebuf, 0, ((end + 3) >> 1) & ~1);
 
@@ -700,12 +741,31 @@ static NO_INLINE void DrawSprites(vdc_t *vdc, const int32 end, uint16 *spr_lineb
          // x must be signed, for "pos + x" to not be promoted to unsigned, which will cause a stack overflow.
          //
 
+#if defined(__aarch64__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+         /* All 16 pixels at once: positions with a transparent (zero) sprite
+          * pixel are written back with the value already there. */
+         uint8x16_t raw = vld1q_u8(pix_source);
+         uint16x8_t raw_lo, raw_hi;
+         const uint16x8_t prio = vdupq_n_u16((uint16)prio_or);
+
+         (void)x;
+         if(increment < 0) /* pixel x is pix_source[15 - x] */
+         {
+            raw = vrev64q_u8(raw);
+            raw = vextq_u8(raw, raw, 8);
+         }
+         raw_lo = vmovl_u8(vget_low_u8(raw));
+         raw_hi = vmovl_u8(vget_high_u8(raw));
+         vst1q_u16(dest_pix, vbslq_u16(vtstq_u16(raw_lo, raw_lo), vorrq_u16(raw_lo, prio), vld1q_u16(dest_pix)));
+         vst1q_u16(dest_pix + 8, vbslq_u16(vtstq_u16(raw_hi, raw_hi), vorrq_u16(raw_hi, prio), vld1q_u16(dest_pix + 8)));
+#else
          for(x = 0; x < 16; x++, x_second += increment)
          {
             const uint32 raw_pixel = pix_source[x_second];
             if(raw_pixel)
                dest_pix[x] = raw_pixel | prio_or;
          }
+#endif
 
       } // End no sprite0 hit
    }
