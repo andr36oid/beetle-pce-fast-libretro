@@ -712,9 +712,13 @@ void HuC6280_Power(void)
 /* Inside HuC6280_Run, FixPC_PC() re-derives the PC pointer only when the PC
  * has left the 8 KiB page it was last derived for, or after TAM changed the
  * mapping. Within that page the re-derivation gives back the same pointer and
- * base, so skipping it changes nothing. */
+ * base, so skipping it changes nothing. Keep page 8 as the existing mirror
+ * of page 0. If the PC leaves all nine pages, wrap it to the CPU's 16-bit
+ * address space before reading the page table. */
 #undef SetPC
-#define SetPC(value) { unsigned int tempmoo = value; HU_PC = HuCPU.FastPageR[tempmoo >> 13] + tempmoo; \
+#define SetPC(value) { unsigned int tempmoo = (value); \
+	if (MDFN_UNLIKELY(tempmoo >= 0x12000u)) tempmoo &= 0xFFFFu; \
+	HU_PC = HuCPU.FastPageR[tempmoo >> 13] + tempmoo; \
 	HU_PC_base = HU_PC - tempmoo; pc_page_lo = HU_PC_base + (tempmoo & ~0x1FFFu); }
 #undef FixPC_PC
 #define FixPC_PC() { if(MDFN_UNLIKELY((uintptr_t)(HU_PC - pc_page_lo) >= 8192)) SetPC(GetRealPC()); }
