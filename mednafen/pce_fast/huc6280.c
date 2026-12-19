@@ -707,8 +707,27 @@ void HuC6280_Power(void)
    HuC6280_Reset();
 }
 
+/* Inside HuC6280_Run, FixPC_PC() re-derives the PC pointer only when the PC
+ * has left the 8 KiB page it was last derived for, or after TAM changed the
+ * mapping. Within that page the re-derivation gives back the same pointer and
+ * base, so skipping it changes nothing. */
+#undef SetPC
+#define SetPC(value) { unsigned int tempmoo = value; HU_PC = HuCPU.FastPageR[tempmoo >> 13] + tempmoo; \
+	HU_PC_base = HU_PC - tempmoo; pc_page_lo = HU_PC_base + (tempmoo & ~0x1FFFu); }
+#undef FixPC_PC
+#define FixPC_PC() { if(MDFN_UNLIKELY((uintptr_t)(HU_PC - pc_page_lo) >= 8192)) SetPC(GetRealPC()); }
+#undef TAM
+#define TAM \
+   for(i = 0; i < 8; i ++) {               \
+   if(x & (1 << i))        \
+   {	\
+      SET_MPR(i, HU_A);	\
+   }	\
+} SET_MPR(8, HuCPU.MPR[0]); pc_page_lo = 0;
+
 void HuC6280_Run(int32 cycles)
 {
+   uintptr_t pc_page_lo = 0; /* 0: unknown, the next FixPC_PC() re-derives the page */
    int i;
    int32 next_event;
    const int32 next_user_event = HuCPU.previous_next_user_event + cycles * pce_overclocked;
@@ -828,6 +847,12 @@ GetOutBMT:
       SAVE_LOCALS();
    }
 }
+
+#undef SetPC
+#define SetPC(value) { unsigned int tempmoo = value; HU_PC = HuCPU.FastPageR[tempmoo >> 13] + tempmoo; 	\
+	HU_PC_base = HU_PC - tempmoo; }
+#undef FixPC_PC
+#define FixPC_PC() SetPC(GetRealPC());
 
 void HuC6280_ResetTS(void)
 {
