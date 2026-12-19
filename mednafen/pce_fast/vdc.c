@@ -486,7 +486,21 @@ static NO_INLINE void DrawBG(const vdc_t *vdc, const uint32 count, uint8 *target
       if((vdc->MWR & 0x3) == 0x3)
          cg_mask = (vdc->MWR & 0x80) ? 0xCCCCCCCCCCCCCCCCULL : 0x3333333333333333ULL;
 
-      for(x = count - 1; x >= 0; x -= 8)
+      /* Two tiles per pass so the second tile's loads overlap the first's. */
+      for(x = count - 1; x >= 8; x -= 16)
+      {
+         const uint16 bat0 = BAT_Base[bat_boom];
+         const uint16 bat1 = BAT_Base[(bat_boom + 1) & bat_width_mask];
+         const uint64 cg0 = CG_Base[(bat0 & 0xFFF) * 8];
+         const uint64 cg1 = CG_Base[(bat1 & 0xFFF) * 8];
+
+         target64[0] = (cg0 & cg_mask) | cblock_exlut[bat0 >> 12];
+         target64[1] = (cg1 & cg_mask) | cblock_exlut[bat1 >> 12];
+
+         bat_boom = (bat_boom + 2) & bat_width_mask;
+         target64 += 2;
+      }
+      for(; x >= 0; x -= 8)
       {
          const uint16 bat = BAT_Base[bat_boom];
          const uint64 color_or = cblock_exlut[bat >> 12];
