@@ -1905,6 +1905,11 @@ static void check_variables(bool first_run)
    unsigned frameskip_type_prev;
    bool do_cdsettings = false;
 
+   var.key = "pce_fast_skip_wait_loops";
+   var.value = NULL;
+   HuC6280_SkipWaitLoops = !(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) &&
+         var.value && !strcmp(var.value, "disabled"));
+
    if (first_run)
    {
       var.key      = "pce_fast_cdimagecache";

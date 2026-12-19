@@ -63,6 +63,7 @@ struct HuC6280
 };
 #define HUC6280_DIRECT_MAP 1
 
+extern bool HuC6280_SkipWaitLoops;
 void HuC6280_Run(int32 cycles);
 void HuC6280_ResetTS(void);
 

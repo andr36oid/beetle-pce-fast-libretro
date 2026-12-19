@@ -245,9 +245,11 @@ static uint8 ZNTable[256];
    int32 disp;           \
    disp = 1 + (int8)RdAtPC();      \
    HU_PC+=disp;            \
-   if(MDFN_UNLIKELY(disp == -1))  \
+   if(MDFN_UNLIKELY(disp == -1) && HuC6280_SkipWaitLoops)  \
       WAIT_SELF(0);        \
 }
+
+bool HuC6280_SkipWaitLoops = true;
 
 /* Wait loops.
  *
@@ -339,7 +341,7 @@ static INLINE bool HuC6280_IRQWouldFire(const uint8 P, const uint8 mask)
       disp = 1 + (int8)RdAtPC();      \
       ADDCYC(2);    \
       HU_PC+=disp;    \
-      if(MDFN_UNLIKELY(disp == -3))  \
+      if(MDFN_UNLIKELY(disp == -3) && HuC6280_SkipWaitLoops)  \
          WAIT_PAIR();  \
    }      \
    else IncPC();  \
@@ -354,7 +356,7 @@ static INLINE bool HuC6280_IRQWouldFire(const uint8 P, const uint8 mask)
       disp = 1 + (int8)RdAtPC();      \
       ADDCYC(2);    \
       HU_PC+=disp;    \
-      if(MDFN_UNLIKELY(disp == -2))  \
+      if(MDFN_UNLIKELY(disp == -2) && HuC6280_SkipWaitLoops)  \
          WAIT_SELF(2);  \
    }      \
    else IncPC();  \
